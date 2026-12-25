@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+process.env.DATA_DIR = fs.mkdtempSync('/tmp/fb-'); process.env.ADMIN_PASSWORD = 'sinov-parol-1'; process.env.BOT_TOKEN = '';
+const { server } = await import('./server.js');
+const L = await import('./logic.js'), D = await import('./db.js');
+await new Promise(r => server.listen(0, r));
+const base = 'http://localhost:' + server.address().port;
+const call = async (p, b, h = {}) => { const r = await fetch(base + p, { method: b ? 'POST' : 'GET', headers: h, body: b && JSON.stringify(b) }); return { s: r.status, j: await r.json() }; };
+const A = { 'x-admin': 'sinov-parol-1' }, s0 = D.settings();
+const ord = o => ({ key: crypto.randomUUID(), name: 'Ali', phone: '901234567', type: 'pickup', items: [{ id: 'wings', v: '500', a: [], q: 1 }], ...o });
+test('ish vaqti yarim tundan oshadi', () => {
+  const at = h => new Date(Date.UTC(2026, 0, 1, h - 5));
+  const s = { open: '10:00', close: '02:00' };
+  assert(L.isOpen(s, at(23))); assert(L.isOpen(s, at(25))); assert(!L.isOpen(s, at(26))); assert(!L.isOpen(s, at(9))); assert(!L.isOpen({ ...s, paused: true }, at(12)));
+});
+test('initData imzosi', () => {
+  const tok = '1:a', p = new URLSearchParams({ auth_date: String(Math.floor(Date.now() / 1000)), user: '{"id":5}' });
+  const k = crypto.createHmac('sha256', 'WebAppData').update(tok).digest();
+  p.set('hash', crypto.createHmac('sha256', k).update([...p].map(([a, b]) => a + '=' + b).sort().join('\n')).digest('hex'));
+  assert.equal(L.checkInitData(p.toString(), tok).id, 5);
+  assert.equal(L.checkInitData(p.toString().replace('5', '6'), tok), null); assert.equal(L.checkInitData(p.toString(), '1:b'), null);
+});
+test('buyurtma', async () => {
+  D.saveSettings({ ...s0, open: '00:00', close: '00:00' });
+  const o = ord({ items: [{ id: 'shawarma', v: 'std', a: ['cheese'], q: 2, price: 1 }] });
+  const r = await call('/api/orders', o); assert.equal(r.j.total, 70000);
+  assert.equal((await call('/api/orders', o)).j.id, r.j.id);
+  assert.equal((await call('/api/orders', ord({ type: 'delivery', address: 'Chilonzor 5', items: [{ id: 'tea', v: 'std', q: 1 }] }))).j.error, 'min_order');
+  const d = ord({ type: 'delivery', address: 'Chilonzor 5' });
+  assert.equal((await call('/api/orders', d)).j.total, 75000);
+  assert.equal((await call('/api/orders', ord({ type: 'delivery', address: 'Samarqand', lat: 39.65, lng: 66.96 }))).j.error, 'too_far');
+  assert.equal((await call('/api/orders', ord({ phone: '12' }))).j.error, 'phone');
+  assert.equal((await call('/api/orders', ord({ items: [{ id: 'wings', v: '500', q: -1 }] }))).j.error, 'bad_item');
+  assert.equal((await call('/api/orders/list', { tokens: [r.j.token] })).j.length, 1);
+  assert.equal((await call('/api/orders/list', {})).j.length, 0);
+  assert.equal((await call('/api/admin/status', { id: r.j.id, status: 'done' }, A)).j.error, 'bad_status');
+  assert.equal((await call('/api/admin/status', { id: r.j.id, status: 'accepted' }, A)).s, 200);
+  const p = D.products().find(x => x.id === 'wings');
+  await call('/api/admin/product', { product: { ...p, available: false } }, A);
+  assert.equal((await call('/api/orders', ord())).j.error, 'unavailable');
+  D.saveSettings({ ...s0, paused: true }); assert.equal((await call('/api/orders', ord())).j.error, 'closed');
+});
+test('admin himoyasi', async () => {
+  assert.equal((await call('/api/admin/photo', { id: 'tea', data: Buffer.from('<svg>').toString('base64') }, A)).j.error, 'bad_image');
+  assert.equal((await fetch(base + '/uploads/../bot.db')).status, 404);
+  for (let i = 0; i < 8; i++) assert.equal((await call('/api/admin/data')).s, 401);
+  assert.equal((await call('/api/admin/data', null, A)).s, 429);
+});
+test.after(() => server.close());
